@@ -1,14 +1,12 @@
 /**
- * Audio transcription via OpenAI Whisper API — synchronous wrapper.
+ * Audio transcription via whisper.cpp (nodejs-whisper).
  *
  * Called host-side after an audio attachment is written to disk. The result
  * is stored in the attachment metadata so the agent sees the transcript
  * inline rather than a path to an audio file it cannot play.
  *
  * Uses spawnSync so the caller (extractAttachmentFiles) stays synchronous.
- * Requires OPENAI_API_KEY in the environment (injected by the OneCLI proxy).
- * Silently returns null when the key is absent — the attachment still lands,
- * just without a transcript.
+ * Runs entirely locally — no API key or subscription required.
  */
 
 import { spawnSync } from 'child_process';
@@ -34,43 +32,32 @@ export function isAudioAttachment(att: Record<string, unknown>): boolean {
   return false;
 }
 
-// Inline ESM script run by the spawnSync child. Kept as a string to avoid
-// a separate file dependency — it's intentionally tiny.
+// Inline ESM script run by the spawnSync child. Uses nodejs-whisper (wraps
+// whisper.cpp) to transcribe locally — no API key required.
+// The 'base.en' model (~140 MB) is auto-downloaded on first use.
 const WHISPER_CHILD_SCRIPT = `
-import fs from 'fs';
-import path from 'path';
+import { nodewhisper } from 'nodejs-whisper';
 const filePath = process.argv[2];
-const apiKey = process.env.OPENAI_API_KEY;
-if (!apiKey || !filePath) process.exit(1);
-const fileBuffer = fs.readFileSync(filePath);
-const filename = path.basename(filePath);
-const ext = path.extname(filename).replace('.', '').toLowerCase();
-const mimeMap = { ogg: 'audio/ogg', mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', mp4: 'audio/mp4', webm: 'audio/webm' };
-const mimeType = mimeMap[ext] ?? 'audio/ogg';
-const form = new FormData();
-form.append('model', 'whisper-1');
-form.append('file', new Blob([fileBuffer], { type: mimeType }), filename);
-const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-  method: 'POST',
-  headers: { Authorization: 'Bearer ' + apiKey },
-  body: form,
-});
-if (!res.ok) { process.stderr.write(await res.text()); process.exit(1); }
-const data = await res.json();
-process.stdout.write(data.text ?? '');
+if (!filePath) process.exit(1);
+try {
+  const text = await nodewhisper(filePath, {
+    modelName: 'base.en',
+    autoDownloadModelName: 'base.en',
+    verbose: false,
+    whisperOptions: { outputInText: true, language: 'auto' },
+  });
+  process.stdout.write(typeof text === 'string' ? text.trim() : '');
+} catch (err) {
+  process.stderr.write(String(err));
+  process.exit(1);
+}
 `;
 
 export function transcribeAudioFileSync(filePath: string): string | null {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    log.debug('OPENAI_API_KEY not set, skipping audio transcription', { filePath });
-    return null;
-  }
-
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', WHISPER_CHILD_SCRIPT, filePath], {
     encoding: 'utf-8',
     env: process.env,
-    timeout: 30_000,
+    timeout: 60_000,
   });
 
   if (result.error) {
