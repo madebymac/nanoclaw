@@ -16,6 +16,7 @@ import path from 'path';
 
 import { deriveAttachmentName } from './attachment-naming.js';
 import { isSafeAttachmentName } from './attachment-safety.js';
+import { isAudioAttachment, transcribeAudioFileSync } from './audio-transcription.js';
 import type { OutboundFile } from './channels/adapter.js';
 import { DATA_DIR } from './config.js';
 import { getMessagingGroup } from './db/messaging-groups.js';
@@ -369,6 +370,14 @@ function extractAttachmentFiles(
     delete att.data;
     changed = true;
     log.debug('Saved attachment to inbox', { messageId, filename, size: att.size });
+
+    if (isAudioAttachment(att)) {
+      const transcript = transcribeAudioFileSync(filePath);
+      if (transcript) {
+        att.transcription = transcript;
+        log.debug('Transcribed audio attachment', { messageId, filename, length: transcript.length });
+      }
+    }
   }
 
   return changed ? JSON.stringify(parsed) : contentStr;
