@@ -249,6 +249,9 @@ function formatAttachments(attachments: any[] | undefined): string {
     const localPath = a.localPath ? `/workspace/${a.localPath}` : '';
     const url = a.url || '';
     if (localPath) {
+      if (a.transcription && typeof a.transcription === 'string') {
+        return `[${type}: ${escapeXml(name)} — transcription: "${escapeXml(a.transcription)}"]`;
+      }
       return `[${type}: ${escapeXml(name)} — saved to ${escapeXml(localPath)}]`;
     }
     return url ? `[${type}: ${escapeXml(name)} (${escapeXml(url)})]` : `[${type}: ${escapeXml(name)}]`;
