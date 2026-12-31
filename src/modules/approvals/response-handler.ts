@@ -13,23 +13,54 @@
  * core iterates handlers and the first one to return `true` claims the response.
  */
 import { wakeContainer } from '../../container-runner.js';
+import { channelFamily } from '../../channels/channel-family.js';
 import { deletePendingApproval, getPendingApproval, getSession } from '../../db/sessions.js';
 import type { ResponsePayload } from '../../response-registry.js';
 import { log } from '../../log.js';
 import { writeSessionMessage } from '../../session-manager.js';
 import type { PendingApproval } from '../../types.js';
+import { hasAdminPrivilege } from '../permissions/db/user-roles.js';
 import { ONECLI_ACTION, resolveOneCLIApproval } from './onecli-approvals.js';
 import { getApprovalHandler } from './primitive.js';
 
+/**
+ * The clicker's id as in users(id). Platforms give a raw id, so prefix the
+ * channel family unless it already has one (as resolveOrCreateUser does).
+ */
+function clickerIdOf(payload: ResponsePayload): string | null {
+  if (!payload.userId) return null;
+  return payload.userId.includes(':') ? payload.userId : `${channelFamily(payload.channelType)}:${payload.userId}`;
+}
+
+/**
+ * May this person answer the approval? The same people `pickApprover` would
+ * ask: an owner, a global admin or an admin of the agent's group. Checked on
+ * the click because a card can land in a group chat, where anyone can press it.
+ */
+function mayAnswer(approval: PendingApproval, clickerId: string | null): boolean {
+  if (!clickerId) return false;
+  const session = approval.session_id ? getSession(approval.session_id) : undefined;
+  return hasAdminPrivilege(clickerId, session?.agent_group_id ?? approval.agent_group_id ?? '');
+}
+
 export async function handleApprovalsResponse(payload: ResponsePayload): Promise<boolean> {
+  const approval = getPendingApproval(payload.questionId);
+  if (!approval) return false;
+
+  const clickerId = clickerIdOf(payload);
+  if (!mayAnswer(approval, clickerId)) {
+    log.warn('Approval click rejected — unauthorized clicker', {
+      approvalId: approval.approval_id,
+      action: approval.action,
+      clickerId,
+    });
+    return true; // claim the response, but leave the approval pending
+  }
+
   // OneCLI credential approvals — resolved via in-memory Promise first.
   if (resolveOneCLIApproval(payload.questionId, payload.value)) {
     return true;
   }
-
-  // DB-backed pending_approvals.
-  const approval = getPendingApproval(payload.questionId);
-  if (!approval) return false;
 
   if (approval.action === ONECLI_ACTION) {
     // Row exists but the in-memory resolver is gone (timer fired or the process
@@ -38,7 +69,7 @@ export async function handleApprovalsResponse(payload: ResponsePayload): Promise
     return true;
   }
 
-  await handleRegisteredApproval(approval, payload.value, payload.userId ?? '');
+  await handleRegisteredApproval(approval, payload.value, clickerId ?? '');
   return true;
 }
 

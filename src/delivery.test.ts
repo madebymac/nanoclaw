@@ -472,3 +472,32 @@ describe('deliverSessionMessages — permission check', () => {
     expect(delivered.has('out-unauth')).toBe(true);
   });
 });
+
+describe('deliverSessionMessages — agent questions', () => {
+  const question = (questionId: string) => ({
+    type: 'ask_question',
+    questionId,
+    title: 'Pizza tonight?',
+    question: 'Well?',
+    options: [{ label: 'Yes', value: 'approve' }],
+  });
+
+  it('delivers a question under its own id, and none under an id that could be an approval', async () => {
+    seedAgentAndChannel();
+    const { session } = resolveSession('ag-1', 'mg-1', null, 'shared');
+    const calls: string[] = [];
+    setDeliveryAdapter({
+      async deliver(_channelType, _platformId, _threadId, _kind, content) {
+        calls.push(JSON.parse(content).questionId);
+        return 'plat-msg-id';
+      },
+    });
+
+    for (const id of ['msg-1798725227464-abc123', 'appr-1798725227464-abc123', 'oa-abc12345', 'mg-1', 'msg-1:0', '']) {
+      insertOutboundContent('ag-1', session.id, `out-${id}`, question(id));
+    }
+    for (let i = 0; i < 3; i++) await deliverSessionMessages(session);
+
+    expect(calls).toEqual(['msg-1798725227464-abc123']);
+  });
+});

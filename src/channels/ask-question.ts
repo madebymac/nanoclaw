@@ -44,3 +44,14 @@ export interface AskQuestionPayload {
   question: string;
   options: NormalizedOption[];
 }
+
+/**
+ * May a container ask a question under this id? Answers are matched to what
+ * they're for by id alone, and approvals share that id space (`appr-…`, `oa-…`,
+ * a messaging group's id), so an agent's question must keep to the ids its own
+ * tool makes (`msg-…`, container/agent-runner/src/mcp-tools/interactive.ts).
+ * Otherwise a harmless-looking card could answer a pending approval.
+ */
+export function isAgentQuestionId(id: unknown): boolean {
+  return typeof id === 'string' && /^msg-[A-Za-z0-9_-]+$/.test(id);
+}
