@@ -22,7 +22,7 @@ import {
   migrateDeliveredTable,
 } from './db/session-db.js';
 import { log } from './log.js';
-import { normalizeOptions } from './channels/ask-question.js';
+import { isAgentQuestionId, normalizeOptions } from './channels/ask-question.js';
 import { clearOutbox, openInboundDb, openOutboundDb, readOutboxFiles } from './session-manager.js';
 import { pauseTypingRefreshAfterDelivery, setTypingAdapter } from './modules/typing/index.js';
 import type { OutboundFile } from './channels/adapter.js';
@@ -444,6 +444,10 @@ async function deliverMessage(
         );
       }
     }
+  }
+
+  if (content.type === 'ask_question' && !isAgentQuestionId(content.questionId)) {
+    throw new Error(`question id not allowed from an agent (message ${msg.id})`);
   }
 
   // Track pending questions for ask_user_question flow.

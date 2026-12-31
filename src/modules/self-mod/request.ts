@@ -63,16 +63,50 @@ export async function handleInstallPackages(content: Record<string, unknown>, se
   });
 }
 
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const isStringRecord = (v: unknown): v is Record<string, string> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string');
+
+// Room for the rest of the card within Telegram's 4096 characters.
+const MAX_MCP_DETAILS = 3000;
+
+/**
+ * Exactly what will be run, for the approval card. Escaped so nothing in it can
+ * pass for something else: line breaks, invisible or right-to-left characters,
+ * and backticks (which would close the code block).
+ */
+function describeMcpServer(server: { command: string; args: string[]; env: Record<string, string> }): string {
+  const quote = (v: unknown): string =>
+    JSON.stringify(v).replace(/[`\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return [
+    `command: ${quote(server.command)}`,
+    `args: ${quote(server.args)}`,
+    ...Object.entries(server.env).map(([k, v]) => `env ${quote(k)}: ${quote(v)}`),
+  ].join('\n');
+}
+
 export async function handleAddMcpServer(content: Record<string, unknown>, session: Session): Promise<void> {
   const agentGroup = getAgentGroup(session.agent_group_id);
   if (!agentGroup) {
     notifyAgent(session, 'add_mcp_server failed: agent group not found.');
     return;
   }
-  const serverName = content.name as string;
-  const command = content.command as string;
-  if (!serverName || !command) {
+  const { name: serverName, command, args = [], env = {} } = content;
+  if (typeof serverName !== 'string' || typeof command !== 'string' || !serverName || !command) {
     notifyAgent(session, 'add_mcp_server failed: name and command are required.');
+    return;
+  }
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(serverName)) {
+    notifyAgent(session, 'add_mcp_server failed: name may only use letters, digits, ".", "_" and "-" (max 64).');
+    return;
+  }
+  if (!isStringArray(args) || !isStringRecord(env)) {
+    notifyAgent(session, 'add_mcp_server failed: args must be a list of strings and env an object of strings.');
+    return;
+  }
+  const details = describeMcpServer({ command, args, env });
+  if (details.length > MAX_MCP_DETAILS) {
+    notifyAgent(session, 'add_mcp_server failed: the command, args and env are too long to show for approval.');
     return;
   }
   await requestApproval({
@@ -82,10 +116,10 @@ export async function handleAddMcpServer(content: Record<string, unknown>, sessi
     payload: {
       name: serverName,
       command,
-      args: (content.args as string[]) || [],
-      env: (content.env as Record<string, string>) || {},
+      args,
+      env,
     },
     title: 'Add MCP Request',
-    question: `Agent "${agentGroup.name}" is attempting to add a new MCP server:\n${serverName} (${command})`,
+    question: `Agent "${agentGroup.name}" is attempting to add a new MCP server, ${serverName}, which will run:\n\`\`\`\n${details}\n\`\`\``,
   });
 }

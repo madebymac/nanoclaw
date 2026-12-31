@@ -127,7 +127,10 @@ export async function dispatch(req: RequestFrame, ctx: CallerContext): Promise<R
       // elsewhere. The executable payload (payload.frame.args) keeps the real
       // values; only this rendered summary is sanitized.
       const argSummary = Object.entries(req.args)
-        .map(([k, v]) => `--${k} ${SENSITIVE_ARG_KEY.test(k) ? '<redacted>' : v}`)
+        .map(
+          ([k, v]) =>
+            `--${k} ${SENSITIVE_ARG_KEY.test(k) ? '<redacted>' : typeof v === 'object' ? JSON.stringify(v) : v}`,
+        )
         .join(' ');
 
       await requestApproval({
