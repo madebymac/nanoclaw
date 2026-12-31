@@ -443,4 +443,29 @@ describe('routeAgentMessage return-path', () => {
     expect(fs.existsSync(targetPath)).toBe(true);
     expect(fs.readFileSync(targetPath, 'utf-8')).toBe('fake-pdf-bytes');
   });
+
+  it('file forwarding: never follows a symlink out of the session, for a file or the outbox itself', async () => {
+    const hostDir = path.join(TEST_DIR, 'host-home');
+    fs.mkdirSync(path.join(hostDir, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(hostDir, 'app', 'key.pem'), 'HOST SECRET');
+    const outbox = path.join(sessionDir(A, S1.id), 'outbox');
+    const send = (id: string) =>
+      routeAgentMessage(
+        { id, platform_id: A, content: JSON.stringify({ text: 'hi', files: ['key.pem'] }), in_reply_to: null },
+        S1,
+      );
+
+    fs.mkdirSync(path.join(outbox, 'msg-link'), { recursive: true });
+    fs.symlinkSync(path.join(hostDir, 'app', 'key.pem'), path.join(outbox, 'msg-link', 'key.pem'));
+    await send('msg-link');
+
+    fs.rmSync(outbox, { recursive: true });
+    fs.symlinkSync(hostDir, outbox);
+    await send('app');
+    await send('../../../../host-home/app');
+
+    const rows = [S1, S2].flatMap((s) => readInbound(A, s.id));
+    expect(rows).toHaveLength(3); // the text still arrives
+    for (const row of rows) expect(JSON.parse(row.content).attachments).toEqual([]);
+  });
 });

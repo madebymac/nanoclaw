@@ -21,7 +21,7 @@ import { fetchAppLogin, mintInstallationToken, type GithubAppCredentials } from 
 import { log } from '../../log.js';
 import { getDispatch, recordDispatch } from './db.js';
 import { dispatchReview } from './dispatch.js';
-import { botHasTouchedPull, listInstallationRepos, listOpenPulls } from './github.js';
+import { botHasTouchedPull, listInstallationRepos, listOpenPulls, userCanWrite, type OpenPull } from './github.js';
 import { isBotAuthored, shouldDispatch } from './scan.js';
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -69,6 +69,27 @@ export async function runPrReviewTick(): Promise<TickResult> {
   } finally {
     inFlight = false;
   }
+}
+
+/**
+ * May this PR be put in front of the reviewer? The agent reads whatever the PR
+ * says while holding a token for every repo the App can see, so a stranger's PR
+ * on a public repo is never dispatched. The branch must be in the repo itself
+ * (creating one takes push access) and the author must be able to push too,
+ * since anyone may open a PR from a branch that already exists. A bot opening
+ * one from the repo's own branch is an App the owner installed. Returns null
+ * when GitHub couldn't say, which the caller treats as "not this tick".
+ */
+async function isTrustedPull(
+  token: string,
+  apiUrl: string,
+  owner: string,
+  repo: string,
+  pr: OpenPull,
+): Promise<boolean | null> {
+  if (!pr.sameRepo) return false;
+  if (pr.authorType === 'Bot') return true;
+  return userCanWrite(token, apiUrl, owner, repo, pr.author, FETCH_TIMEOUT_MS);
 }
 
 async function scanAndDispatch(agentGroupId: string): Promise<number> {
@@ -131,6 +152,18 @@ async function scanAndDispatch(agentGroupId: string): Promise<number> {
           cooldownMs: PR_REVIEW_COOLDOWN_MS,
         })
       ) {
+        continue;
+      }
+
+      const trusted = await isTrustedPull(token, apiUrl, r.owner, r.repo, pr);
+      if (!trusted) {
+        log.debug('PR-review: not reviewing, author not confirmed as able to push to the repo', {
+          repo: r.fullName,
+          pr: pr.number,
+          author: pr.author,
+          sameRepo: pr.sameRepo,
+          checked: trusted !== null,
+        });
         continue;
       }
 

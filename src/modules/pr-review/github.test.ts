@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
-import { botHasTouchedPull, listInstallationRepos, listOpenPulls } from './github.js';
+import { botHasTouchedPull, listInstallationRepos, listOpenPulls, userCanWrite } from './github.js';
 
 const API = 'https://api.github.com';
 const TOKEN = 'ghs_test';
@@ -78,6 +78,7 @@ describe('listOpenPulls', () => {
         author: 'octocat',
         authorType: 'User',
         body: 'desc',
+        sameRepo: false,
       },
       {
         number: 6,
@@ -88,6 +89,7 @@ describe('listOpenPulls', () => {
         author: 'dev',
         authorType: null,
         body: null,
+        sameRepo: false,
       },
     ]);
   });
@@ -127,5 +129,25 @@ describe('botHasTouchedPull', () => {
       ),
     );
     expect(await botHasTouchedPull(TOKEN, API, 'acme', 'widgets', 5, 'reviewbot[bot]', TIMEOUT)).toBeNull();
+  });
+});
+
+describe('userCanWrite', () => {
+  it.each([
+    ['admin', true],
+    ['write', true],
+    ['read', false],
+    ['none', false],
+  ])('%s → %s', async (permission, expected) => {
+    route({ '/repos/acme/widgets/collaborators/octocat/permission': { permission } });
+    expect(await userCanWrite(TOKEN, API, 'acme', 'widgets', 'octocat', TIMEOUT)).toBe(expected);
+  });
+
+  it('is null when GitHub cannot say', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 500, text: async () => '' })),
+    );
+    expect(await userCanWrite(TOKEN, API, 'acme', 'widgets', 'octocat', TIMEOUT)).toBeNull();
   });
 });

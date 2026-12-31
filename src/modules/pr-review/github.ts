@@ -25,6 +25,8 @@ export interface OpenPull {
   /** `user.type` — 'Bot' for GitHub App / bot accounts. */
   authorType: string | null;
   body: string | null;
+  /** The head branch is in this repo, not a fork (false if the fork is gone). */
+  sameRepo: boolean;
 }
 
 async function ghFetch(
@@ -118,7 +120,7 @@ export async function listOpenPulls(
       number: number;
       title?: string;
       draft?: boolean;
-      head?: { sha?: string };
+      head?: { sha?: string; repo?: { full_name?: string } | null };
       html_url?: string;
       body?: string | null;
       user?: { login?: string; type?: string };
@@ -132,6 +134,7 @@ export async function listOpenPulls(
       author: pr.user?.login ?? 'unknown',
       authorType: pr.user?.type ?? null,
       body: pr.body ?? null,
+      sameRepo: pr.head?.repo?.full_name?.toLowerCase() === `${owner}/${repo}`.toLowerCase(),
     };
   });
 }
@@ -162,4 +165,28 @@ export async function botHasTouchedPull(
     if (found) return true;
   }
   return false;
+}
+
+/**
+ * Can this user push to the repo? Asks GitHub for their actual permission:
+ * `author_association` on the PR isn't enough, as it says CONTRIBUTOR for a
+ * private org member when the token can't see the membership. Returns null if
+ * the call fails.
+ */
+export async function userCanWrite(
+  token: string,
+  apiUrl: string,
+  owner: string,
+  repo: string,
+  login: string,
+  timeoutMs: number,
+): Promise<boolean | null> {
+  const res = (await ghFetch(
+    token,
+    apiUrl,
+    `/repos/${owner}/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
+    timeoutMs,
+  )) as { permission?: string } | null;
+  if (res === null) return null;
+  return res.permission === 'admin' || res.permission === 'write';
 }
