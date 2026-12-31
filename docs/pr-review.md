@@ -18,6 +18,7 @@ timer) invokes `ncl pr-review run` on whatever cadence the operator chose.
                                 │ 3. for each open, non-draft PR:
                                 │      GET reviews + issue/review comments
                                 │      → has the bot (<app-slug>[bot]) already touched it?
+                                │      → can its author push to the repo? (if not, skip)
                                 │ 4. if not (and not already dispatched recently):
                                 │      inject a `task` instruction into the reviewer agent's
                                 │      session  +  wake the container
@@ -84,6 +85,12 @@ ncl pr-review run
   the bot account (`<app-slug>[bot]`). Once the bot has reviewed (or commented),
   the PR is never re-triggered — matching the "PRs that have not yet had any
   comments by the review bot" rule.
+- **Whose PRs:** only those from someone who can push to the repo, on a branch
+  in the repo itself, or from a bot on such a branch. PRs from forks and from
+  strangers are never handed to the agent, since it reads what they say while
+  holding a token for every repo the App can see. Review those yourself. A
+  dependency bot counts as a bot, and its descriptions quote other projects'
+  release notes.
 - **Bot-authored PRs:** a PR whose author is a bot account (`user.type ==
   "Bot"` or a `[bot]` login), or whose description carries a Claude Code
   footer (`Generated with [Claude Code]` / a `claude.ai/code/session_` link —

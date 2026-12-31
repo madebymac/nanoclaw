@@ -38,9 +38,114 @@ import {
 import { log } from './log.js';
 import type { Session } from './types.js';
 
-function isPathInside(parent: string, child: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+/**
+ * Resolve `<session>/<box>/<messageId>` without trusting anything in it.
+ *
+ * The whole session dir is mounted writable into the container, so an agent
+ * can swap the message dir, or `outbox`/`inbox` itself, for a symlink to
+ * anywhere on the host. Only the session dir is the host's own (it's the mount
+ * point), so the path is checked against that: any symlink below it makes the
+ * real path differ. Returns null when the directory is missing or unsafe.
+ */
+function realMessageDir(
+  agentGroupId: string,
+  sessionId: string,
+  box: 'inbox' | 'outbox',
+  messageId: string,
+): string | null {
+  if (!isSafeAttachmentName(messageId)) {
+    log.warn(`Rejecting unsafe ${box} message id`, { messageId });
+    return null;
+  }
+  const base = sessionDir(agentGroupId, sessionId);
+  try {
+    const expected = path.join(fs.realpathSync(base), box, messageId);
+    const real = fs.realpathSync(path.join(base, box, messageId));
+    if (real !== expected || !fs.statSync(real).isDirectory()) {
+      log.warn(`Rejecting unsafe ${box} directory`, { messageId, real });
+      return null;
+    }
+    return real;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      log.warn(`Failed to inspect ${box} directory`, { messageId, err });
+    }
+    return null;
+  }
+}
+
+/**
+ * Where an open file really is. On Linux this asks the kernel about the open
+ * descriptor, so swapping a directory after the check can't change the answer.
+ */
+function openFilePath(fd: number, fallback: string): string {
+  return process.platform === 'linux' ? fs.readlinkSync(`/proc/self/fd/${fd}`) : fs.realpathSync(fallback);
+}
+
+/**
+ * Create a message's inbox directory. Checks `inbox` before creating anything
+ * in it, so a swapped `inbox` can't make the host create directories elsewhere.
+ */
+function ensureInboxDir(agentGroupId: string, sessionId: string, messageId: string): string | null {
+  if (!isSafeAttachmentName(messageId)) {
+    log.warn('Rejecting unsafe inbox message id', { messageId });
+    return null;
+  }
+  const base = sessionDir(agentGroupId, sessionId);
+  fs.mkdirSync(base, { recursive: true });
+  for (const dir of [path.join(base, 'inbox'), path.join(base, 'inbox', messageId)]) {
+    try {
+      fs.mkdirSync(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    const stat = fs.lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      log.warn('Rejecting unsafe inbox directory', { messageId, dir });
+      return null;
+    }
+  }
+  return realMessageDir(agentGroupId, sessionId, 'inbox', messageId);
+}
+
+/**
+ * Save one file into a session's `inbox/<messageId>/`. Refuses to overwrite,
+ * and to write anywhere a symlink points. Returns false when refused.
+ */
+export function writeInboxFile(
+  agentGroupId: string,
+  sessionId: string,
+  messageId: string,
+  filename: string,
+  data: Buffer,
+): boolean {
+  if (!isSafeAttachmentName(filename)) {
+    log.warn('Refused unsafe inbox filename, would escape inbox', { messageId, filename });
+    return false;
+  }
+  const dir = ensureInboxDir(agentGroupId, sessionId, messageId);
+  if (!dir) return false;
+
+  const filePath = path.join(dir, filename);
+  let fd: number;
+  try {
+    // wx = exclusive create: never follows a symlink already at the path.
+    fd = fs.openSync(filePath, 'wx');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    log.warn('Inbox attachment target already exists, refusing to overwrite', { messageId, filename });
+    return false;
+  }
+  try {
+    if (openFilePath(fd, filePath) !== filePath) {
+      log.warn('Inbox file landed outside its message directory, not writing', { messageId, filename });
+      return false;
+    }
+    fs.writeFileSync(fd, data);
+    return true;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /** Root directory for all session data. */
@@ -277,12 +382,8 @@ export function writeSessionMessage(
  * pre-place a symlink at `inbox/<future msgId>/` and wait for a chat message
  * with a matching id to redirect the host's write.
  *
- * Defenses, mirrored from the outbound side:
- *   1. basename check on `messageId` and `filename`.
- *   2. lstat of the inbox dir to refuse pre-placed symlinks.
- *   3. realpath-based containment under the session inbox root.
- *   4. `wx` flag on writeFileSync to refuse following a pre-existing symlink
- *      at the target file path or overwriting any existing file.
+ * `writeInboxFile` does the refusing: unsafe names, symlinks anywhere below
+ * the session dir, and files that already exist.
  */
 function extractAttachmentFiles(
   agentGroupId: string,
@@ -319,50 +420,7 @@ function extractAttachmentFiles(
       });
     }
 
-    const inboxDir = path.join(sessionDir(agentGroupId, sessionId), 'inbox', messageId);
-
-    // Refuse to mkdir through a symlink that the container may have pre placed
-    // at inboxDir. With recursive:true, mkdirSync would silently no op on a
-    // pre existing symlink and the subsequent writeFileSync would follow it.
-    if (fs.existsSync(inboxDir)) {
-      const stat = fs.lstatSync(inboxDir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        log.warn('Rejecting unsafe inbox directory', { messageId, inboxDir });
-        continue;
-      }
-    }
-    fs.mkdirSync(inboxDir, { recursive: true });
-
-    let realInboxDir: string;
-    try {
-      realInboxDir = fs.realpathSync(inboxDir);
-    } catch (err) {
-      log.warn('Failed to resolve inbox directory', { messageId, err });
-      continue;
-    }
-    const inboxRoot = path.join(sessionDir(agentGroupId, sessionId), 'inbox');
-    if (!isPathInside(fs.realpathSync(inboxRoot), realInboxDir)) {
-      log.warn('Inbox directory escaped session inbox root', { messageId, inboxDir });
-      continue;
-    }
-
-    const filePath = path.join(inboxDir, filename);
-    try {
-      // wx = exclusive create. Refuses to follow a pre existing symlink or
-      // overwrite any existing file. The host expects to be the sole writer
-      // of these attachments.
-      fs.writeFileSync(filePath, Buffer.from(att.data as string, 'base64'), { flag: 'wx' });
-    } catch (err: unknown) {
-      const e = err as NodeJS.ErrnoException;
-      if (e.code === 'EEXIST') {
-        log.warn('Inbox attachment target already exists, refusing to overwrite', {
-          messageId,
-          filename,
-        });
-        continue;
-      }
-      throw err;
-    }
+    if (!writeInboxFile(agentGroupId, sessionId, messageId, filename, Buffer.from(att.data, 'base64'))) continue;
 
     att.name = filename;
     att.localPath = `inbox/${messageId}/${filename}`;
@@ -464,26 +522,8 @@ export function readOutboxFiles(
   messageId: string,
   filenames: string[],
 ): OutboundFile[] | undefined {
-  if (!isSafeAttachmentName(messageId)) {
-    log.warn('Rejecting unsafe outbox message id', { messageId });
-    return undefined;
-  }
-
-  const outboxDir = path.join(sessionDir(agentGroupId, sessionId), 'outbox', messageId);
-  if (!fs.existsSync(outboxDir)) return undefined;
-
-  let realOutboxDir: string;
-  try {
-    const stat = fs.lstatSync(outboxDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      log.warn('Rejecting unsafe outbox directory', { messageId, outboxDir });
-      return undefined;
-    }
-    realOutboxDir = fs.realpathSync(outboxDir);
-  } catch (err) {
-    log.warn('Failed to inspect outbox directory', { messageId, err });
-    return undefined;
-  }
+  const dir = realMessageDir(agentGroupId, sessionId, 'outbox', messageId);
+  if (!dir) return undefined;
 
   const files: OutboundFile[] = [];
   for (const filename of filenames) {
@@ -492,21 +532,23 @@ export function readOutboxFiles(
       continue;
     }
 
-    const filePath = path.join(outboxDir, filename);
+    const filePath = path.join(dir, filename);
+    let fd: number | undefined;
     try {
-      const stat = fs.lstatSync(filePath);
-      if (!stat.isFile() || stat.isSymbolicLink()) {
+      // O_NOFOLLOW refuses a symlink; O_NONBLOCK stops a FIFO hanging the host.
+      // Checked and read through one descriptor, so it can't be swapped between.
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      if (!fs.fstatSync(fd).isFile() || openFilePath(fd, filePath) !== filePath) {
         log.warn('Rejecting unsafe outbox file', { messageId, filename });
         continue;
       }
-      const realFilePath = fs.realpathSync(filePath);
-      if (!isPathInside(realOutboxDir, realFilePath)) {
-        log.warn('Rejecting outbox file outside message directory', { messageId, filename });
-        continue;
-      }
-      files.push({ filename, data: fs.readFileSync(realFilePath) });
-    } catch {
-      log.warn('Outbox file not found', { messageId, filename });
+      files.push({ filename, data: fs.readFileSync(fd) });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') log.warn('Outbox file not found', { messageId, filename });
+      else log.warn('Rejecting unreadable or unsafe outbox file', { messageId, filename, code });
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   }
   return files.length > 0 ? files : undefined;
@@ -519,26 +561,10 @@ export function readOutboxFiles(
  * thrown error would trigger the delivery retry path and deliver twice.
  */
 export function clearOutbox(agentGroupId: string, sessionId: string, messageId: string): void {
-  if (!isSafeAttachmentName(messageId)) {
-    log.warn('Rejecting unsafe outbox cleanup message id', { messageId });
-    return;
-  }
-
-  const outboxDir = path.join(sessionDir(agentGroupId, sessionId), 'outbox', messageId);
-  if (!fs.existsSync(outboxDir)) return;
+  const dir = realMessageDir(agentGroupId, sessionId, 'outbox', messageId);
+  if (!dir) return;
   try {
-    const stat = fs.lstatSync(outboxDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      log.warn('Rejecting unsafe outbox cleanup directory', { messageId, outboxDir });
-      return;
-    }
-    const realOutboxBase = fs.realpathSync(path.join(sessionDir(agentGroupId, sessionId), 'outbox'));
-    const realOutboxDir = fs.realpathSync(outboxDir);
-    if (!isPathInside(realOutboxBase, realOutboxDir)) {
-      log.warn('Rejecting outbox cleanup outside session outbox', { messageId, outboxDir });
-      return;
-    }
-    fs.rmSync(realOutboxDir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   } catch (err) {
     log.warn('Outbox cleanup failed (message already delivered)', { messageId, err });
   }

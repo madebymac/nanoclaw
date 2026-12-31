@@ -27,6 +27,7 @@ import {
   outboundDbPath,
   readOutboxFiles,
   clearOutbox,
+  writeInboxFile,
 } from './session-manager.js';
 import { getSession, findSession } from './db/sessions.js';
 import type { InboundEvent } from './channels/adapter.js';
@@ -162,6 +163,32 @@ describe('session manager', () => {
 
     clearOutbox('ag-1', 'sess-test', 'msg-1');
     expect(fs.existsSync(msgOutbox)).toBe(false);
+  });
+
+  it('should not read or clean up through a swapped outbox root', () => {
+    initSessionFolder('ag-1', 'sess-test');
+    const session = sessionDir('ag-1', 'sess-test');
+    const hostDir = path.join(TEST_DIR, 'host-home');
+    fs.mkdirSync(path.join(hostDir, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(hostDir, 'app', '.env'), 'TOKEN=x');
+    fs.rmSync(path.join(session, 'outbox'), { recursive: true, force: true });
+    fs.symlinkSync(hostDir, path.join(session, 'outbox'));
+
+    expect(readOutboxFiles('ag-1', 'sess-test', 'app', ['.env'])).toBeUndefined();
+    clearOutbox('ag-1', 'sess-test', 'app');
+    expect(fs.readFileSync(path.join(hostDir, 'app', '.env'), 'utf8')).toBe('TOKEN=x');
+  });
+
+  it('should not create or write anything through a swapped inbox root', () => {
+    initSessionFolder('ag-1', 'sess-test');
+    const session = sessionDir('ag-1', 'sess-test');
+    const hostDir = path.join(TEST_DIR, 'host-home');
+    fs.mkdirSync(hostDir, { recursive: true });
+    fs.rmSync(path.join(session, 'inbox'), { recursive: true, force: true });
+    fs.symlinkSync(hostDir, path.join(session, 'inbox'));
+
+    expect(writeInboxFile('ag-1', 'sess-test', 'msg-1', 'a.txt', Buffer.from('x'))).toBe(false);
+    expect(fs.readdirSync(hostDir)).toEqual([]);
   });
 
   it('should reject inbound attachment writes through a pre-placed symlinked inbox dir', () => {
