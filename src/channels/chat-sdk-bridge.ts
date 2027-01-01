@@ -45,6 +45,13 @@ export interface ReplyContext {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ReplyContextExtractor = (raw: Record<string, any>) => ReplyContext | null;
 
+/**
+ * Turn an attachment download error into a reason the agent can relay to the
+ * user. Return null when unrecognised — the agent then gets a generic reason,
+ * never the raw error (which may carry URLs or tokens).
+ */
+export type DownloadErrorDescriber = (err: unknown) => string | null;
+
 export interface ChatSdkBridgeConfig {
   adapter: Adapter;
   concurrency?: ConcurrencyStrategy;
@@ -52,6 +59,8 @@ export interface ChatSdkBridgeConfig {
   botToken?: string;
   /** Platform-specific reply context extraction. */
   extractReplyContext?: ReplyContextExtractor;
+  /** Platform-specific explanation for a failed attachment download. */
+  describeDownloadError?: DownloadErrorDescriber;
   /**
    * Whether this platform uses threads as the primary conversation unit.
    * See `ChannelAdapter.supportsThreads`. Declared by the calling channel
@@ -161,7 +170,9 @@ export function createChatSdkBridge(config: ChatSdkBridgeConfig): ChannelAdapter
             const buffer = await att.fetchData();
             entry.data = buffer.toString('base64');
           } catch (err) {
-            log.warn('Failed to download attachment', { type: att.type, err });
+            log.warn('Failed to download attachment', { type: att.type, size: att.size, err });
+            // Tell the agent, or it sees a bare filename and guesses why.
+            entry.downloadError = config.describeDownloadError?.(err) ?? 'the download from the chat platform failed';
           }
         }
         enriched.push(entry);

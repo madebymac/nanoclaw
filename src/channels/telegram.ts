@@ -67,6 +67,16 @@ function extractReplyContext(raw: Record<string, any>): ReplyContext | null {
   };
 }
 
+/**
+ * Telegram's hosted Bot API refuses `getFile` above 20 MB. Matched on the error
+ * rather than pre-checked on size, so a self-hosted Bot API server (no such
+ * limit, via TELEGRAM_API_BASE_URL) keeps working.
+ */
+export function describeTelegramDownloadError(err: unknown): string | null {
+  if (!(err instanceof Error) || !/file is too big/i.test(err.message)) return null;
+  return 'Telegram does not let bots download files over 20 MB; any file type works below that, so ask for a smaller file (e.g. only the needed files from an archive) or a download link';
+}
+
 /** Look up the bot username via Telegram getMe. Cached after first call. */
 async function fetchBotUsername(token: string): Promise<string | null> {
   try {
@@ -285,6 +295,7 @@ function buildTelegramAdapter(bot: TelegramBot, opts: BuildOptions = {}): Channe
     adapter: telegramAdapter,
     concurrency: 'concurrent',
     extractReplyContext,
+    describeDownloadError: describeTelegramDownloadError,
     supportsThreads: false,
     transformOutboundText: sanitizeTelegramLegacyMarkdown,
     maxTextLength: 4000,

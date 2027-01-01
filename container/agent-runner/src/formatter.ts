@@ -251,6 +251,9 @@ function formatAttachments(attachments: any[] | undefined): string {
     if (localPath) {
       return `[${type}: ${escapeXml(name)} — saved to ${escapeXml(localPath)}]`;
     }
+    if (a.downloadError) {
+      return `[${type}: ${escapeXml(name)} — NOT received: ${escapeXml(String(a.downloadError))}]`;
+    }
     return url ? `[${type}: ${escapeXml(name)} (${escapeXml(url)})]` : `[${type}: ${escapeXml(name)}]`;
   });
   return '\n' + parts.join('\n');
