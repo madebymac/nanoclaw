@@ -165,3 +165,23 @@ describe('stripInternalTags', () => {
     );
   });
 });
+
+describe('attachments', () => {
+  it('points at the saved file when the download succeeded', () => {
+    insertMessage('m1', 'chat', {
+      sender: 'A',
+      text: '',
+      attachments: [{ type: 'file', name: 'a.zip', localPath: 'inbox/m1/a.zip' }],
+    });
+    expect(formatMessages(getPendingMessages())).toContain('[file: a.zip — saved to /workspace/inbox/m1/a.zip]');
+  });
+
+  it('says why when the download failed', () => {
+    insertMessage('m1', 'chat', {
+      sender: 'A',
+      text: '',
+      attachments: [{ type: 'file', name: 'a.zip', downloadError: 'over 20 MB <limit>' }],
+    });
+    expect(formatMessages(getPendingMessages())).toContain('[file: a.zip — NOT received: over 20 MB &lt;limit&gt;]');
+  });
+});

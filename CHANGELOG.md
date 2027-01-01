@@ -4,6 +4,7 @@ All notable changes to NanoClaw will be documented in this file.
 
 ## [Unreleased]
 
+- **Agents now know why an attachment didn't arrive.** A failed download used to reach the agent as a bare filename, so it guessed at the cause (e.g. "only images come through"). It now gets the reason, including Telegram's 20 MB bot download limit.
 - **Security: automatic PR review only covers PRs from people who can push to the repo** (and bots on its own branches). PRs from forks and strangers are skipped. See [docs/pr-review.md](docs/pr-review.md).
 - **Security: session file handling no longer follows symlinks** in a session's `inbox/` or `outbox/`, including agent-to-agent attachments and outbox cleanup.
 - **Agents' shared group chat is deprecated.** Removed the group bridge that mirrored one agent's group post into co-resident agents' inboxes (`group-bridge.ts`, `getSiblingMessagingGroups`) and the PR-review status group. Agents no longer hear each other through a shared chat; use agent-to-agent destinations instead. Existing wirings are untouched.
